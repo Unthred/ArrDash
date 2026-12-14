@@ -72,6 +72,7 @@ public sealed class OpenBaoSecretsClientTests : IDisposable
     {
         await _client.ReadWebhookTokenAsync();
         _server.RevokeTokens();
+        _clock.Advance(TimeSpan.FromMinutes(1));
 
         Assert.Equal("hook", await _client.ReadWebhookTokenAsync());
         Assert.Equal(2, _server.Logins);
@@ -88,6 +89,31 @@ public sealed class OpenBaoSecretsClientTests : IDisposable
 
         _server.Sealed = false;
         _clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal("hook", await _client.ReadWebhookTokenAsync());
+    }
+
+    [Fact]
+    public async Task A_denied_path_neither_blocks_other_secrets_nor_logs_in_again()
+    {
+        _server.Denied = "opnsense";
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => _client.ReadOpnsenseAsync());
+            Assert.Equal("hook", await _client.ReadWebhookTokenAsync());
+            _clock.Advance(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Equal(1, _server.Logins);
+    }
+
+    [Fact]
+    public async Task A_login_answered_with_not_found_recovers_after_the_retry_delay()
+    {
+        _server.LoginStatus = 404;
+        await Record.ExceptionAsync(() => _client.ReadWebhookTokenAsync());
+        _server.LoginStatus = 200;
+        _clock.Advance(TimeSpan.FromSeconds(31));
+
         Assert.Equal("hook", await _client.ReadWebhookTokenAsync());
     }
 
@@ -118,6 +144,8 @@ public sealed class OpenBaoSecretsClientTests : IDisposable
         public string Address { get; }
         public int LeaseSeconds { get; set; } = 3600;
         public bool Sealed { get; set; }
+        public int LoginStatus { get; set; } = 200;
+        public string? Denied { get; set; }
         public int Logins { get; private set; }
         public int Reads { get; private set; }
         public void RevokeTokens() => _generation++;
@@ -145,13 +173,15 @@ public sealed class OpenBaoSecretsClientTests : IDisposable
             if (path.EndsWith("/auth/approle/login", StringComparison.Ordinal))
             {
                 Logins++;
+                if (LoginStatus != 200)
+                    return (LoginStatus, """{"errors":[]}""");
                 return Sealed
                     ? (503, """{"errors":["Vault is sealed"]}""")
                     : (200, $$$"""{"auth":{"client_token":"t{{{_generation}}}","lease_duration":{{{LeaseSeconds}}}}}""");
             }
 
             var token = request.Headers["X-Vault-Token"] ?? request.Headers["Authorization"]?.Replace("Bearer ", "");
-            if (token != $"t{_generation}")
+            if (token != $"t{_generation}" || (Denied is not null && path.EndsWith(Denied, StringComparison.Ordinal)))
                 return (403, """{"errors":["permission denied"]}""");
             Reads++;
             var data = path.EndsWith("opnsense", StringComparison.Ordinal)
