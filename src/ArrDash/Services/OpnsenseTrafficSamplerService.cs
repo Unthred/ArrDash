@@ -64,6 +64,8 @@ public sealed class OpnsenseTrafficSamplerService(
                 new StringContent("{\"rowCount\":500,\"current\":1,\"sort\":{\"avg\":\"desc\"}}", Encoding.UTF8, "application/json"),
                 ct);
             using var arp = await client.GetAsync("api/diagnostics/interface/get_arp", ct);
+            if (new[] { stats, flows, arp }.Any(r => r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
+                openBao.ForgetOpnsense();
             stats.EnsureSuccessStatusCode();
             flows.EnsureSuccessStatusCode();
             arp.EnsureSuccessStatusCode();
